@@ -1,0 +1,75 @@
+# =============================================================================
+# ArchonFlow — Local Development Docker Compose
+# =============================================================================
+# Spins up all supporting services for local development:
+# - PostgreSQL (state store / checkpoints)
+# - Redis (session cache / message broker)
+# - Qdrant (vector store for Mem0)
+#
+# Usage:
+#   docker-compose up -d          # Start services
+#   docker-compose down           # Stop services
+#   docker-compose down -v        # Stop + delete volumes
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL — State Store & Checkpoints
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: archonflow-postgres
+    environment:
+      POSTGRES_DB: archonflow
+      POSTGRES_USER: archonflow
+      POSTGRES_PASSWORD: archonflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U archonflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Redis — Session Cache & Inter-Agent Messaging
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: archonflow-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Qdrant — Vector Store for Mem0 Persistent Memory
+  # ---------------------------------------------------------------------------
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: archonflow-qdrant
+    ports:
+      - "6333:6333"  # REST API
+      - "6334:6334"  # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:

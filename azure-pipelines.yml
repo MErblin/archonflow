@@ -1,0 +1,144 @@
+# =============================================================================
+# ArchonFlow — Azure Pipelines Configuration
+# =============================================================================
+# CI/CD for Azure DevOps:
+# - Build → Test → Push to ACR → Deploy to Container Apps
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: "ubuntu-latest"
+
+variables:
+  - group: archonflow-vars  # Variable group in Azure DevOps
+  - name: acrServiceConnection
+    value: "archonflow-acr"
+  - name: containerRegistry
+    value: "acrarchonflowproduction.azurecr.io"
+  - name: imageRepository
+    value: "archonflow"
+  - name: tag
+    value: "$(Build.BuildId)"
+
+stages:
+  # ---------------------------------------------------------------------------
+  # Stage 1: Build & Test
+  # ---------------------------------------------------------------------------
+  - stage: Build
+    displayName: "Build & Test"
+    jobs:
+      - job: BuildAndTest
+        displayName: "Build, Lint, Test"
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: "3.13"
+            displayName: "Set up Python 3.13"
+
+          - script: |
+              curl -LsSf https://astral.sh/uv/install.sh | sh
+              export PATH="$HOME/.local/bin:$PATH"
+              uv sync --dev
+            displayName: "Install uv & dependencies"
+
+          - script: |
+              export PATH="$HOME/.local/bin:$PATH"
+              uv run ruff check src/ tests/
+              uv run ruff format --check src/ tests/
+            displayName: "Lint with ruff"
+
+          - script: |
+              export PATH="$HOME/.local/bin:$PATH"
+              uv run pytest tests/ -v --cov=src --cov-report=xml --junitxml=test-results.xml
+            displayName: "Run tests"
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFiles: "test-results.xml"
+              testRunTitle: "Python Tests"
+
+          - task: PublishCodeCoverageResults@2
+            condition: always()
+            inputs:
+              summaryFileLocation: "coverage.xml"
+
+  # ---------------------------------------------------------------------------
+  # Stage 2: Build & Push Docker Image
+  # ---------------------------------------------------------------------------
+  - stage: Docker
+    displayName: "Build Docker Image"
+    dependsOn: Build
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: DockerBuildPush
+        displayName: "Build & Push to ACR"
+        steps:
+          - task: Docker@2
+            displayName: "Build and push Docker image"
+            inputs:
+              command: buildAndPush
+              repository: $(imageRepository)
+              containerRegistry: $(acrServiceConnection)
+              Dockerfile: Dockerfile
+              tags: |
+                $(tag)
+                latest
+
+  # ---------------------------------------------------------------------------
+  # Stage 3: Deploy to Staging
+  # ---------------------------------------------------------------------------
+  - stage: DeployStaging
+    displayName: "Deploy to Staging"
+    dependsOn: Docker
+    jobs:
+      - deployment: DeployToStaging
+        displayName: "Deploy to Azure Container Apps (Staging)"
+        environment: staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: "Update Container App"
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az containerapp update \
+                        --name ca-archonflow-supervisor \
+                        --resource-group rg-archonflow-staging \
+                        --image $(containerRegistry)/$(imageRepository):$(tag)
+
+  # ---------------------------------------------------------------------------
+  # Stage 4: Deploy to Production (manual approval)
+  # ---------------------------------------------------------------------------
+  - stage: DeployProduction
+    displayName: "Deploy to Production"
+    dependsOn: DeployStaging
+    condition: succeeded()
+    jobs:
+      - deployment: DeployToProduction
+        displayName: "Deploy to Azure Container Apps (Production)"
+        environment: production  # Manual approval configured here
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: "Update Container App"
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az containerapp update \
+                        --name ca-archonflow-supervisor \
+                        --resource-group rg-archonflow-production \
+                        --image $(containerRegistry)/$(imageRepository):$(tag)
